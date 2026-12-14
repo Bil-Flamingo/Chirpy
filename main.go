@@ -9,8 +9,10 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/Bil-Flamingo/Chirpy/internal/database"
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	_ "github.com/lib/pq"
 )
@@ -18,6 +20,7 @@ import (
 type apiConfig struct {
 	fileserverHits atomic.Int32
 	db             *database.Queries
+	platform       string
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -28,14 +31,54 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 }
 
 func (cfg *apiConfig) handleClear(w http.ResponseWriter, r *http.Request) {
-	cfg.fileserverHits.Store(0)
-	w.WriteHeader(http.StatusOK)
+	if cfg.platform != "dev" {
+		w.WriteHeader(http.StatusForbidden)
+	} else {
+		ctx := r.Context()
+		err := cfg.db.ResetUsers(ctx)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		cfg.fileserverHits.Store(0)
+		w.WriteHeader(http.StatusOK)
+	}
 }
 
 func (cfg *apiConfig) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(fmt.Sprintf("Hits: %d", cfg.fileserverHits.Load())))
+}
+
+type user struct {
+	ID        uuid.UUID `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Email     string    `json:"email"`
+}
+
+func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
+	decoder := json.NewDecoder(r.Body)
+	var params user
+	err := decoder.Decode(&params)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldn't decode parameters", err)
+		return
+	}
+	ctx := r.Context()
+	usr, err := cfg.db.CreateUser(ctx, params.Email)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldnt create user", err)
+		return
+	}
+	newUser := user{
+		ID:        usr.ID,
+		CreatedAt: usr.CreatedAt,
+		UpdatedAt: usr.UpdatedAt,
+		Email:     usr.Email,
+	}
+	respondWithJSON(w, http.StatusCreated, newUser)
 }
 
 func handlerChirpsValidate(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +152,7 @@ func respondWithJSON(w http.ResponseWriter, code int, payload interface{}) {
 func main() {
 	godotenv.Load()
 	dbURL := os.Getenv("DB_URL")
+	platform := os.Getenv("PLATFORM")
 	db, err := sql.Open("postgres", dbURL)
 	if err != nil {
 		log.Fatal(err)
@@ -117,7 +161,8 @@ func main() {
 
 	dir := http.Dir(".")
 	apiCfg := &apiConfig{
-		db: dbQueries,
+		db:       dbQueries,
+		platform: platform,
 	}
 	mux := http.NewServeMux()
 	srv := &http.Server{
@@ -145,6 +190,7 @@ func main() {
 	})
 	mux.HandleFunc("POST /api/validate_chirp", handlerChirpsValidate)
 	mux.HandleFunc("POST /admin/reset", apiCfg.handleClear)
+	mux.HandleFunc("POST /api/users", apiCfg.createUser)
 
 	log.Fatal(srv.ListenAndServe())
 }

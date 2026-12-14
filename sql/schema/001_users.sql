@@ -1,6 +1,6 @@
 
--- +goose up
-CREATE TABLE userS (id INTEGER PRIMARY KEY, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, email TEXT NOT NULL UNIQUE);
+-- +goose Up
+CREATE TABLE users (id UUID PRIMARY KEY, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, email TEXT NOT NULL UNIQUE);
 
--- +goose down
+-- +goose Down
 DROP TABLE users;
