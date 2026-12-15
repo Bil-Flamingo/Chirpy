@@ -81,12 +81,18 @@ func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, http.StatusCreated, newUser)
 }
 
-func handlerChirpsValidate(w http.ResponseWriter, r *http.Request) {
+type chirp struct {
+	ID        uuid.UUID `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Body      string    `json:"body"`
+	UserID    uuid.UUID `json:"user_id"`
+}
+
+func (cfg *apiConfig) createChirp(w http.ResponseWriter, r *http.Request) {
 	type parameters struct {
-		Body string `json:"body"`
-	}
-	type returnVals struct {
-		Valid bool `json:"valid"`
+		Body   string    `json:"body"`
+		UserID uuid.UUID `json:"user_id"`
 	}
 
 	decoder := json.NewDecoder(r.Body)
@@ -116,10 +122,27 @@ func handlerChirpsValidate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	newBody := strings.Join(splitString, " ")
-
-	respondWithJSON(w, http.StatusOK, map[string]string{
-		"cleaned_body": newBody,
+	// use SQLC func to indert into db and return with the remaining rows. handle fail err.
+	ctx := r.Context()
+	chp, err := cfg.db.CreateChirp(ctx, database.CreateChirpParams{
+		Body:   newBody,
+		UserID: params.UserID,
 	})
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldnt create chirp", err)
+		return
+	}
+	// map it to the chirp struct and return it with 201.
+	// as in, put chp into the chirp struct and return it with success 201.
+	newChirp := chirp{
+		ID:        chp.ID,
+		CreatedAt: chp.CreatedAt,
+		UpdatedAt: chp.UpdatedAt,
+		Body:      chp.Body,
+		UserID:    chp.UserID,
+	}
+	respondWithJSON(w, http.StatusCreated, newChirp)
+
 }
 
 func respondWithError(w http.ResponseWriter, code int, msg string, err error) {
@@ -188,9 +211,9 @@ func main() {
 </body>
 </html>`, apiCfg.fileserverHits.Load())))
 	})
-	mux.HandleFunc("POST /api/validate_chirp", handlerChirpsValidate)
 	mux.HandleFunc("POST /admin/reset", apiCfg.handleClear)
 	mux.HandleFunc("POST /api/users", apiCfg.createUser)
+	mux.HandleFunc("POST /api/chirps", apiCfg.createChirp)
 
 	log.Fatal(srv.ListenAndServe())
 }
