@@ -142,7 +142,31 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, r *http.Request) {
 		UserID:    chp.UserID,
 	}
 	respondWithJSON(w, http.StatusCreated, newChirp)
+}
 
+func (cfg *apiConfig) getChirps(w http.ResponseWriter, r *http.Request) {
+	//this will return all cherps.
+	// similar to "POST api/chirps" but as an array, ordered by created_at ASC.
+	// call api query to get them in order.
+	// make an empty slice of the res struct??
+	// loop over chirps, build struct, add to slice
+	// return said slice wtih 200
+	ctx := r.Context()
+	chirps, err := cfg.db.GetChirps(ctx)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldn't retrieve chirps", err)
+		return
+	}
+	allChirps := []chirp{}
+	for _, chp := range chirps {
+		allChirps = append(allChirps, chirp{
+			ID:        chp.ID,
+			CreatedAt: chp.CreatedAt,
+			UpdatedAt: chp.UpdatedAt,
+			Body:      chp.Body,
+			UserID:    chp.UserID})
+	}
+	respondWithJSON(w, http.StatusOK, allChirps)
 }
 
 func respondWithError(w http.ResponseWriter, code int, msg string, err error) {
@@ -214,6 +238,7 @@ func main() {
 	mux.HandleFunc("POST /admin/reset", apiCfg.handleClear)
 	mux.HandleFunc("POST /api/users", apiCfg.createUser)
 	mux.HandleFunc("POST /api/chirps", apiCfg.createChirp)
+	mux.HandleFunc("GET /api/chirps", apiCfg.getChirps)
 
 	log.Fatal(srv.ListenAndServe())
 }
