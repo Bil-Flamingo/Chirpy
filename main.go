@@ -122,7 +122,6 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	newBody := strings.Join(splitString, " ")
-	// use SQLC func to indert into db and return with the remaining rows. handle fail err.
 	ctx := r.Context()
 	chp, err := cfg.db.CreateChirp(ctx, database.CreateChirpParams{
 		Body:   newBody,
@@ -132,8 +131,6 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusInternalServerError, "Couldnt create chirp", err)
 		return
 	}
-	// map it to the chirp struct and return it with 201.
-	// as in, put chp into the chirp struct and return it with success 201.
 	newChirp := chirp{
 		ID:        chp.ID,
 		CreatedAt: chp.CreatedAt,
@@ -145,12 +142,6 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, r *http.Request) {
 }
 
 func (cfg *apiConfig) getChirps(w http.ResponseWriter, r *http.Request) {
-	//this will return all cherps.
-	// similar to "POST api/chirps" but as an array, ordered by created_at ASC.
-	// call api query to get them in order.
-	// make an empty slice of the res struct??
-	// loop over chirps, build struct, add to slice
-	// return said slice wtih 200
 	ctx := r.Context()
 	chirps, err := cfg.db.GetChirps(ctx)
 	if err != nil {
@@ -167,6 +158,28 @@ func (cfg *apiConfig) getChirps(w http.ResponseWriter, r *http.Request) {
 			UserID:    chp.UserID})
 	}
 	respondWithJSON(w, http.StatusOK, allChirps)
+}
+
+func (cfg *apiConfig) getChirp(w http.ResponseWriter, r *http.Request) {
+	chirpID := r.PathValue("chirpID")
+	ctx := r.Context()
+	id, err := uuid.Parse(chirpID)
+	if err != nil {
+		respondWithError(w, 404, "Couldn't retrieve parse UUID", err)
+		return
+	}
+	chp, err := cfg.db.GetChirp(ctx, id)
+	if err != nil {
+		respondWithError(w, 404, "Couldn't retrieve chirp", err)
+		return
+	}
+	foundChirp := chirp{
+		ID:        chp.ID,
+		CreatedAt: chp.CreatedAt,
+		UpdatedAt: chp.UpdatedAt,
+		Body:      chp.Body,
+		UserID:    chp.UserID}
+	respondWithJSON(w, http.StatusOK, foundChirp)
 }
 
 func respondWithError(w http.ResponseWriter, code int, msg string, err error) {
@@ -239,6 +252,7 @@ func main() {
 	mux.HandleFunc("POST /api/users", apiCfg.createUser)
 	mux.HandleFunc("POST /api/chirps", apiCfg.createChirp)
 	mux.HandleFunc("GET /api/chirps", apiCfg.getChirps)
+	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.getChirp)
 
 	log.Fatal(srv.ListenAndServe())
 }
