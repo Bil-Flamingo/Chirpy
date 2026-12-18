@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Bil-Flamingo/Chirpy/internal/auth"
 	"github.com/Bil-Flamingo/Chirpy/internal/database"
 	"github.com/google/uuid"
 	"github.com/joho/godotenv"
@@ -59,15 +60,24 @@ type user struct {
 }
 
 func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
+	type parameters struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
 	decoder := json.NewDecoder(r.Body)
-	var params user
+	var params parameters
 	err := decoder.Decode(&params)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Couldn't decode parameters", err)
 		return
 	}
+	hash, err := auth.HashPassword(params.Password)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldn't hash password", err)
+		return
+	}
 	ctx := r.Context()
-	usr, err := cfg.db.CreateUser(ctx, params.Email)
+	usr, err := cfg.db.CreateUser(ctx, database.CreateUserParams{params.Email, hash})
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Couldnt create user", err)
 		return
@@ -182,6 +192,40 @@ func (cfg *apiConfig) getChirp(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, http.StatusOK, foundChirp)
 }
 
+func (cfg *apiConfig) LogIn(w http.ResponseWriter, r *http.Request) {
+	type parameters struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	var params parameters
+	err := decoder.Decode(&params)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldn't decode parameters", err)
+		return
+	}
+	pass := params.Password
+	ctx := r.Context()
+	usr, err := cfg.db.GetUser(ctx, params.Email)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldn't locate pass hash", err)
+		return
+	}
+	hash := usr.HashedPassword
+	match, err := auth.CheckPasswordHash(pass, hash)
+	if err != nil || !match {
+		respondWithError(w, http.StatusUnauthorized, "Incorrect email or password", err)
+		return
+	}
+	response := user{
+		ID:        usr.ID,
+		CreatedAt: usr.CreatedAt,
+		UpdatedAt: usr.UpdatedAt,
+		Email:     usr.Email,
+	}
+	respondWithJSON(w, http.StatusOK, response)
+}
+
 func respondWithError(w http.ResponseWriter, code int, msg string, err error) {
 	if err != nil {
 		log.Println(err)
@@ -253,6 +297,7 @@ func main() {
 	mux.HandleFunc("POST /api/chirps", apiCfg.createChirp)
 	mux.HandleFunc("GET /api/chirps", apiCfg.getChirps)
 	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.getChirp)
+	mux.HandleFunc("POST /api/login", apiCfg.LogIn)
 
 	log.Fatal(srv.ListenAndServe())
 }
