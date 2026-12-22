@@ -22,6 +22,7 @@ type apiConfig struct {
 	fileserverHits atomic.Int32
 	db             *database.Queries
 	platform       string
+	secret         string
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -57,6 +58,7 @@ type user struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Email     string    `json:"email"`
+	Token     string    `json:"token"`
 }
 
 func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
@@ -103,22 +105,30 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, r *http.Request) {
 	type parameters struct {
 		Body   string    `json:"body"`
 		UserID uuid.UUID `json:"user_id"`
+		Token  string    `json:"token"`
 	}
-
+	bearTok, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Unauthorized", err)
+		return
+	}
+	userID, err := auth.ValidateJWT(bearTok, cfg.secret)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Unauthorized", err)
+		return
+	}
 	decoder := json.NewDecoder(r.Body)
 	params := parameters{}
-	err := decoder.Decode(&params)
+	err = decoder.Decode(&params)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Couldn't decode parameters", err)
 		return
 	}
-
 	const maxChirpLength = 140
 	if len(params.Body) > maxChirpLength {
 		respondWithError(w, http.StatusBadRequest, "Chirp is too long", nil)
 		return
 	}
-
 	splitString := strings.Split(params.Body, " ")
 	for i, word := range splitString {
 		if strings.ToLower(word) == "kerfuffle" {
@@ -135,7 +145,7 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	chp, err := cfg.db.CreateChirp(ctx, database.CreateChirpParams{
 		Body:   newBody,
-		UserID: params.UserID,
+		UserID: userID,
 	})
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Couldnt create chirp", err)
@@ -146,7 +156,7 @@ func (cfg *apiConfig) createChirp(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: chp.CreatedAt,
 		UpdatedAt: chp.UpdatedAt,
 		Body:      chp.Body,
-		UserID:    chp.UserID,
+		UserID:    userID,
 	}
 	respondWithJSON(w, http.StatusCreated, newChirp)
 }
@@ -194,8 +204,9 @@ func (cfg *apiConfig) getChirp(w http.ResponseWriter, r *http.Request) {
 
 func (cfg *apiConfig) LogIn(w http.ResponseWriter, r *http.Request) {
 	type parameters struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
+		Email      string `json:"email"`
+		Password   string `json:"password"`
+		Expiration int    `json:"expires_in_seconds"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	var params parameters
@@ -217,11 +228,24 @@ func (cfg *apiConfig) LogIn(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusUnauthorized, "Incorrect email or password", err)
 		return
 	}
+	if params.Expiration == 0 {
+		params.Expiration = 3600
+	}
+	if params.Expiration > 3600 {
+		params.Expiration = 3600
+	}
+	expirationSeconds := time.Duration(params.Expiration) * time.Second
+	tok, err := auth.MakeJWT(usr.ID, cfg.secret, expirationSeconds)
+	if err != nil {
+		respondWithError(w, 500, "failed to generate JWT", err)
+		return
+	}
 	response := user{
 		ID:        usr.ID,
 		CreatedAt: usr.CreatedAt,
 		UpdatedAt: usr.UpdatedAt,
 		Email:     usr.Email,
+		Token:     tok,
 	}
 	respondWithJSON(w, http.StatusOK, response)
 }
@@ -267,6 +291,7 @@ func main() {
 	apiCfg := &apiConfig{
 		db:       dbQueries,
 		platform: platform,
+		secret:   os.Getenv("SECRET"),
 	}
 	mux := http.NewServeMux()
 	srv := &http.Server{
