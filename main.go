@@ -281,6 +281,47 @@ func respondWithJSON(w http.ResponseWriter, code int, payload interface{}) {
 	w.Write(dat)
 }
 
+func (cfg *apiConfig) Refresh(w http.ResponseWriter, r *http.Request) {
+	type response struct {
+		Access string `json:"token"`
+	}
+	refresh, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		respondWithError(w, http.StatusBadRequest, "No token found", err)
+		return
+	}
+	user, err := cfg.db.GetUserFromRefresh(r.Context(), refresh)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Couldn't get user from refresh token", err)
+		return
+	}
+	access, err := auth.MakeJWT(
+		user.ID,
+		cfg.secret,
+		time.Hour,
+	)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Couldn't validate access token", err)
+	}
+	respondWithJSON(w, http.StatusOK, response{
+		Access: access,
+	})
+}
+
+func (cfg *apiConfig) Revoke(w http.ResponseWriter, r *http.Request) {
+	refresh, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		respondWithError(w, http.StatusBadRequest, "Couldn't get token", err)
+		return
+	}
+	_, err = cfg.db.RevokeRefresh(r.Context(), refresh)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldn't revoke refresh key", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func main() {
 	godotenv.Load()
 	dbURL := os.Getenv("DB_URL")
@@ -326,7 +367,9 @@ func main() {
 	mux.HandleFunc("POST /api/chirps", apiCfg.createChirp)
 	mux.HandleFunc("GET /api/chirps", apiCfg.getChirps)
 	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.getChirp)
-	mux.HandleFunc("POST /api/login", apiCfg.LogIn) //update for step 3
+	mux.HandleFunc("POST /api/login", apiCfg.LogIn)
+	mux.HandleFunc("POST /api/refresh", apiCfg.Refresh) //step 1
+	mux.HandleFunc("POST /api/revoke", apiCfg.Revoke)   //step 2
 
 	log.Fatal(srv.ListenAndServe())
 }
