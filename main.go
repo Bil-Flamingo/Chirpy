@@ -58,7 +58,8 @@ type user struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Email     string    `json:"email"`
-	Token     string    `json:"token"`
+	Access    string    `json:"token"`
+	Refresh   string    `json:"refresh_token"`
 }
 
 func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
@@ -204,9 +205,8 @@ func (cfg *apiConfig) getChirp(w http.ResponseWriter, r *http.Request) {
 
 func (cfg *apiConfig) LogIn(w http.ResponseWriter, r *http.Request) {
 	type parameters struct {
-		Email      string `json:"email"`
-		Password   string `json:"password"`
-		Expiration int    `json:"expires_in_seconds"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	var params parameters
@@ -225,17 +225,20 @@ func (cfg *apiConfig) LogIn(w http.ResponseWriter, r *http.Request) {
 	hash := usr.HashedPassword
 	match, err := auth.CheckPasswordHash(pass, hash)
 	if err != nil || !match {
-		respondWithError(w, http.StatusUnauthorized, "Incorrect email or password", err)
+		respondWithError(w, http.StatusUnauthorized, "Couldn't verify password", err)
 		return
 	}
-	if params.Expiration == 0 {
-		params.Expiration = 3600
+	refresh := auth.MakeRefreshToken()
+	_, err = cfg.db.GenerateRefresh(ctx, database.GenerateRefreshParams{
+		Token:     refresh,
+		UserID:    usr.ID,
+		ExpiresAt: time.Now().UTC().Add(time.Hour * 24 * 60),
+	})
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldn't save refresh token", err)
+		return
 	}
-	if params.Expiration > 3600 {
-		params.Expiration = 3600
-	}
-	expirationSeconds := time.Duration(params.Expiration) * time.Second
-	tok, err := auth.MakeJWT(usr.ID, cfg.secret, expirationSeconds)
+	tok, err := auth.MakeJWT(usr.ID, cfg.secret, 1*time.Hour)
 	if err != nil {
 		respondWithError(w, 500, "failed to generate JWT", err)
 		return
@@ -245,7 +248,8 @@ func (cfg *apiConfig) LogIn(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: usr.CreatedAt,
 		UpdatedAt: usr.UpdatedAt,
 		Email:     usr.Email,
-		Token:     tok,
+		Access:    tok,
+		Refresh:   refresh,
 	}
 	respondWithJSON(w, http.StatusOK, response)
 }
@@ -322,7 +326,7 @@ func main() {
 	mux.HandleFunc("POST /api/chirps", apiCfg.createChirp)
 	mux.HandleFunc("GET /api/chirps", apiCfg.getChirps)
 	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.getChirp)
-	mux.HandleFunc("POST /api/login", apiCfg.LogIn)
+	mux.HandleFunc("POST /api/login", apiCfg.LogIn) //update for step 3
 
 	log.Fatal(srv.ListenAndServe())
 }
