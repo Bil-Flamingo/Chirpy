@@ -322,6 +322,58 @@ func (cfg *apiConfig) Revoke(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (cfg *apiConfig) UpdateDetails(w http.ResponseWriter, r *http.Request) {
+	// (1) validate access in header
+	// (3) if no access token, return 401
+	// capture userID from JWT
+	bearTok, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Unauthorized", err)
+		return
+	}
+	var userID uuid.UUID
+	userID, err = auth.ValidateJWT(bearTok, cfg.secret)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Unauthorized", err)
+		return
+	}
+	// decode and capture new pass and addr from body
+	type parameters struct {
+		NewEmail    string `json:"email"`
+		NewPassword string `json:"password"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	var params parameters
+	err = decoder.Decode(&params)
+	if err != nil {
+		respondWithError(w, http.StatusBadRequest, "Incorrect details", err)
+		return
+	}
+	// (2)hash new pass
+	var hash string
+	hash, err = auth.HashPassword(params.NewPassword)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldn't hash password", err)
+		return
+	}
+	// update the user's email and passHash(this will use an sqlc query using $userID, $passHash, $email)
+	ctx := r.Context()
+	var dbUser database.User
+	dbUser, err = cfg.db.UpdateDetails(ctx, database.UpdateDetailsParams{ID: userID, HashedPassword: hash, Email: params.NewEmail})
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Couldnt update user", err)
+		return
+	}
+	// return 200 success and updated user
+	updatedUser := user{
+		ID:        dbUser.ID,
+		CreatedAt: dbUser.CreatedAt,
+		UpdatedAt: dbUser.UpdatedAt,
+		Email:     dbUser.Email,
+	}
+	respondWithJSON(w, http.StatusOK, updatedUser)
+}
+
 func main() {
 	godotenv.Load()
 	dbURL := os.Getenv("DB_URL")
@@ -368,8 +420,9 @@ func main() {
 	mux.HandleFunc("GET /api/chirps", apiCfg.getChirps)
 	mux.HandleFunc("GET /api/chirps/{chirpID}", apiCfg.getChirp)
 	mux.HandleFunc("POST /api/login", apiCfg.LogIn)
-	mux.HandleFunc("POST /api/refresh", apiCfg.Refresh) //step 1
-	mux.HandleFunc("POST /api/revoke", apiCfg.Revoke)   //step 2
+	mux.HandleFunc("POST /api/refresh", apiCfg.Refresh)
+	mux.HandleFunc("POST /api/revoke", apiCfg.Revoke)
+	mux.HandleFunc("PUT /api/users", apiCfg.UpdateDetails)
 
 	log.Fatal(srv.ListenAndServe())
 }
