@@ -323,9 +323,6 @@ func (cfg *apiConfig) Revoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (cfg *apiConfig) UpdateDetails(w http.ResponseWriter, r *http.Request) {
-	// (1) validate access in header
-	// (3) if no access token, return 401
-	// capture userID from JWT
 	bearTok, err := auth.GetBearerToken(r.Header)
 	if err != nil {
 		respondWithError(w, http.StatusUnauthorized, "Unauthorized", err)
@@ -337,7 +334,6 @@ func (cfg *apiConfig) UpdateDetails(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusUnauthorized, "Unauthorized", err)
 		return
 	}
-	// decode and capture new pass and addr from body
 	type parameters struct {
 		NewEmail    string `json:"email"`
 		NewPassword string `json:"password"`
@@ -349,14 +345,12 @@ func (cfg *apiConfig) UpdateDetails(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusBadRequest, "Incorrect details", err)
 		return
 	}
-	// (2)hash new pass
 	var hash string
 	hash, err = auth.HashPassword(params.NewPassword)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Couldn't hash password", err)
 		return
 	}
-	// update the user's email and passHash(this will use an sqlc query using $userID, $passHash, $email)
 	ctx := r.Context()
 	var dbUser database.User
 	dbUser, err = cfg.db.UpdateDetails(ctx, database.UpdateDetailsParams{ID: userID, HashedPassword: hash, Email: params.NewEmail})
@@ -364,7 +358,6 @@ func (cfg *apiConfig) UpdateDetails(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusInternalServerError, "Couldnt update user", err)
 		return
 	}
-	// return 200 success and updated user
 	updatedUser := user{
 		ID:        dbUser.ID,
 		CreatedAt: dbUser.CreatedAt,
@@ -372,6 +365,48 @@ func (cfg *apiConfig) UpdateDetails(w http.ResponseWriter, r *http.Request) {
 		Email:     dbUser.Email,
 	}
 	respondWithJSON(w, http.StatusOK, updatedUser)
+}
+
+func (cfg *apiConfig) DeleteChirp(w http.ResponseWriter, r *http.Request) {
+	// authenticate using ValidateJWT
+	chirpID, err := uuid.Parse(r.PathValue("chirpID"))
+	if err != nil {
+		respondWithError(w, http.StatusBadRequest, "Couldnt parse chirpID", err)
+		return
+	}
+	bearTok, err := auth.GetBearerToken(r.Header)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Unauthorized", err)
+		return
+	}
+	var userID uuid.UUID
+	userID, err = auth.ValidateJWT(bearTok, cfg.secret)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "Couldnt validate access token", err)
+		return
+	}
+	// search for chirp, 403 if not found
+	ctx := r.Context()
+	var chirp database.Chirp
+	chirp, err = cfg.db.GetChirp(ctx, chirpID)
+	if err != nil {
+		respondWithError(w, http.StatusNotFound, "Chirp not found", err)
+		return
+	}
+	// confirm chirp ownership
+	if chirp.UserID != userID {
+		respondWithError(w, http.StatusForbidden, "Only the original poster can delete their chirp", err)
+		return
+	}
+	// deletechirp. 204 if not found
+	err = cfg.db.DeleteChirp(ctx, chirpID)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Chirp not found", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+	// return 204 on success
+	return
 }
 
 func main() {
@@ -423,6 +458,7 @@ func main() {
 	mux.HandleFunc("POST /api/refresh", apiCfg.Refresh)
 	mux.HandleFunc("POST /api/revoke", apiCfg.Revoke)
 	mux.HandleFunc("PUT /api/users", apiCfg.UpdateDetails)
+	mux.HandleFunc("DELETE /api/chirps/{chirpID}", apiCfg.DeleteChirp)
 
 	log.Fatal(srv.ListenAndServe())
 }
