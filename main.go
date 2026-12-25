@@ -54,12 +54,13 @@ func (cfg *apiConfig) handleMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 type user struct {
-	ID        uuid.UUID `json:"id"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Email     string    `json:"email"`
-	Access    string    `json:"token"`
-	Refresh   string    `json:"refresh_token"`
+	ID          uuid.UUID `json:"id"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Email       string    `json:"email"`
+	Access      string    `json:"token"`
+	Refresh     string    `json:"refresh_token"`
+	IsChirpyRed bool      `json:"is_chirpy_red"`
 }
 
 func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
@@ -86,10 +87,11 @@ func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	newUser := user{
-		ID:        usr.ID,
-		CreatedAt: usr.CreatedAt,
-		UpdatedAt: usr.UpdatedAt,
-		Email:     usr.Email,
+		ID:          usr.ID,
+		CreatedAt:   usr.CreatedAt,
+		UpdatedAt:   usr.UpdatedAt,
+		Email:       usr.Email,
+		IsChirpyRed: usr.IsChirpyRed,
 	}
 	respondWithJSON(w, http.StatusCreated, newUser)
 }
@@ -244,12 +246,13 @@ func (cfg *apiConfig) LogIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := user{
-		ID:        usr.ID,
-		CreatedAt: usr.CreatedAt,
-		UpdatedAt: usr.UpdatedAt,
-		Email:     usr.Email,
-		Access:    tok,
-		Refresh:   refresh,
+		ID:          usr.ID,
+		CreatedAt:   usr.CreatedAt,
+		UpdatedAt:   usr.UpdatedAt,
+		Email:       usr.Email,
+		Access:      tok,
+		Refresh:     refresh,
+		IsChirpyRed: usr.IsChirpyRed,
 	}
 	respondWithJSON(w, http.StatusOK, response)
 }
@@ -359,16 +362,16 @@ func (cfg *apiConfig) UpdateDetails(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updatedUser := user{
-		ID:        dbUser.ID,
-		CreatedAt: dbUser.CreatedAt,
-		UpdatedAt: dbUser.UpdatedAt,
-		Email:     dbUser.Email,
+		ID:          dbUser.ID,
+		CreatedAt:   dbUser.CreatedAt,
+		UpdatedAt:   dbUser.UpdatedAt,
+		Email:       dbUser.Email,
+		IsChirpyRed: dbUser.IsChirpyRed,
 	}
 	respondWithJSON(w, http.StatusOK, updatedUser)
 }
 
 func (cfg *apiConfig) DeleteChirp(w http.ResponseWriter, r *http.Request) {
-	// authenticate using ValidateJWT
 	chirpID, err := uuid.Parse(r.PathValue("chirpID"))
 	if err != nil {
 		respondWithError(w, http.StatusBadRequest, "Couldnt parse chirpID", err)
@@ -385,7 +388,6 @@ func (cfg *apiConfig) DeleteChirp(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusUnauthorized, "Couldnt validate access token", err)
 		return
 	}
-	// search for chirp, 403 if not found
 	ctx := r.Context()
 	var chirp database.Chirp
 	chirp, err = cfg.db.GetChirp(ctx, chirpID)
@@ -393,20 +395,58 @@ func (cfg *apiConfig) DeleteChirp(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, http.StatusNotFound, "Chirp not found", err)
 		return
 	}
-	// confirm chirp ownership
 	if chirp.UserID != userID {
 		respondWithError(w, http.StatusForbidden, "Only the original poster can delete their chirp", err)
 		return
 	}
-	// deletechirp. 204 if not found
 	err = cfg.db.DeleteChirp(ctx, chirpID)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Chirp not found", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-	// return 204 on success
 	return
+}
+
+func (cfg *apiConfig) UpgradeUser(w http.ResponseWriter, r *http.Request) {
+	// accepts req containing event, data, userID.
+	type event struct {
+		Event string `json:"event"`
+		Data  struct {
+			UserID uuid.UUID `json:"user_id"`
+		} `json:"data"`
+	}
+	// decode body into event struct
+	decoder := json.NewDecoder(r.Body)
+	var params event
+	err := decoder.Decode(&params)
+	if err != nil {
+		respondWithError(w, http.StatusBadRequest, "Couldn't decode parameters", err)
+		return
+	}
+	// if not user.upgraded, return 204
+	if params.Event != "user.upgraded" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// if it is user.upgraded, UpgradeUser
+	// if user not found, return 404
+	ctx := r.Context()
+	var rowsUpdated int64
+	rowsUpdated = 0
+	if params.Event == "user.upgraded" {
+		rowsUpdated, err = cfg.db.UpgradeUser(ctx, params.Data.UserID)
+		if err != nil {
+			respondWithError(w, http.StatusInternalServerError, "Couldn't upgrade user", err)
+			return
+		}
+	}
+	// return 204 on success
+	if rowsUpdated == 0 {
+		respondWithError(w, http.StatusNotFound, "User not found", nil)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func main() {
@@ -459,6 +499,7 @@ func main() {
 	mux.HandleFunc("POST /api/revoke", apiCfg.Revoke)
 	mux.HandleFunc("PUT /api/users", apiCfg.UpdateDetails)
 	mux.HandleFunc("DELETE /api/chirps/{chirpID}", apiCfg.DeleteChirp)
+	mux.HandleFunc("POST /api/polka/webhooks", apiCfg.UpgradeUser)
 
 	log.Fatal(srv.ListenAndServe())
 }

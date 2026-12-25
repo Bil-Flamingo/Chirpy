@@ -15,7 +15,7 @@ const updateDetails = `-- name: UpdateDetails :one
 UPDATE users
 SET hashed_password = $2, email = $3 ,updated_at = NOW()
 WHERE id = $1
-RETURNING id, created_at, updated_at, email, hashed_password
+RETURNING id, created_at, updated_at, email, hashed_password, is_chirpy_red
 `
 
 type UpdateDetailsParams struct {
@@ -33,6 +33,7 @@ func (q *Queries) UpdateDetails(ctx context.Context, arg UpdateDetailsParams) (U
 		&i.UpdatedAt,
 		&i.Email,
 		&i.HashedPassword,
+		&i.IsChirpyRed,
 	)
 	return i, err
 }
