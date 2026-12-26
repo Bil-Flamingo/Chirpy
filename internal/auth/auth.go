@@ -13,6 +13,24 @@ import (
 	"github.com/google/uuid"
 )
 
+func GetAPIKey(headers http.Header) (string, error) {
+	// extract api key from "Authorization" headers
+	auth := headers.Get("Authorization")
+	if auth == "" {
+		return "", errors.New("No auth header")
+	}
+	// strip "ApiKey" and white space
+	if !strings.HasPrefix(auth, "ApiKey") {
+		return "", errors.New("No API Key found")
+	}
+	auth = strings.TrimPrefix(auth, "ApiKey")
+	auth = strings.TrimSpace(auth)
+	if auth == "" {
+		return "", errors.New("No key found")
+	}
+	return auth, nil
+}
+
 func HashPassword(password string) (string, error) {
 	hash, err := argon2id.CreateHash(password, argon2id.DefaultParams)
 	if err != nil {

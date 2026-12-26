@@ -23,6 +23,7 @@ type apiConfig struct {
 	db             *database.Queries
 	platform       string
 	secret         string
+	polkaKey       string
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -409,28 +410,37 @@ func (cfg *apiConfig) DeleteChirp(w http.ResponseWriter, r *http.Request) {
 }
 
 func (cfg *apiConfig) UpgradeUser(w http.ResponseWriter, r *http.Request) {
-	// accepts req containing event, data, userID.
+
+	//get apiKey from header usingdb.auth....
+	key, err := auth.GetAPIKey(r.Header)
+	if err != nil {
+		respondWithError(w, http.StatusUnauthorized, "No API Key found", err)
+		return
+	}
+	// compare against "polkaKey"
+	// if err, return 401
+	if key != cfg.polkaKey {
+		respondWithError(w, http.StatusUnauthorized, "No correct API Key", nil)
+		return
+	}
+
 	type event struct {
 		Event string `json:"event"`
 		Data  struct {
 			UserID uuid.UUID `json:"user_id"`
 		} `json:"data"`
 	}
-	// decode body into event struct
 	decoder := json.NewDecoder(r.Body)
 	var params event
-	err := decoder.Decode(&params)
+	err = decoder.Decode(&params)
 	if err != nil {
 		respondWithError(w, http.StatusBadRequest, "Couldn't decode parameters", err)
 		return
 	}
-	// if not user.upgraded, return 204
 	if params.Event != "user.upgraded" {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	// if it is user.upgraded, UpgradeUser
-	// if user not found, return 404
 	ctx := r.Context()
 	var rowsUpdated int64
 	rowsUpdated = 0
@@ -441,7 +451,6 @@ func (cfg *apiConfig) UpgradeUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// return 204 on success
 	if rowsUpdated == 0 {
 		respondWithError(w, http.StatusNotFound, "User not found", nil)
 		return
@@ -464,6 +473,7 @@ func main() {
 		db:       dbQueries,
 		platform: platform,
 		secret:   os.Getenv("SECRET"),
+		polkaKey: os.Getenv("POLKA_KEY"),
 	}
 	mux := http.NewServeMux()
 	srv := &http.Server{
